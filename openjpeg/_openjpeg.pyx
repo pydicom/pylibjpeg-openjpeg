@@ -5,6 +5,7 @@ from io import BytesIO
 import logging
 from typing import Union, Dict, BinaryIO, Tuple, List
 
+from libc.stddef cimport size_t
 from libc.stdint cimport uint32_t
 
 from cpython.ref cimport PyObject
@@ -21,7 +22,13 @@ cdef extern struct JPEG2000Parameters:
     uint32_t nr_tiles
 
 cdef extern char* OpenJpegVersion()
-cdef extern int Decode(void* fp, unsigned char* out, int codec)
+cdef extern int Decode(
+    void* fp,
+    unsigned char* out,
+    size_t out_length,
+    size_t *required_length,
+    int codec
+)
 cdef extern int GetParameters(void* fp, int codec, JPEG2000Parameters *param)
 cdef extern int EncodeArray(
     cnp.PyArrayObject* arr,
@@ -63,6 +70,7 @@ ERRORS = {
     6: "failed to decode image",
     7: "support for more than 32-bits per component is not implemented",
     8: "failed to upscale subsampled components",
+    9: "the output buffer is too small for the decoded image",
 }
 
 
@@ -113,6 +121,7 @@ def decode(
         bpp = 4
     nr_bytes = param['rows'] * param['columns'] * param['samples_per_pixel'] * bpp
 
+    cdef size_t required_length = 0
     cdef PyObject* p_in = <PyObject*>fp
     cdef unsigned char *p_out
     if as_array:
@@ -122,7 +131,21 @@ def decode(
         out = bytearray(nr_bytes)
         p_out = <unsigned char *>out
 
-    return_code = Decode(p_in, p_out, codec)
+    return_code = Decode(p_in, p_out, nr_bytes, &required_length, codec)
+    if return_code == 9:
+        # The decoded image requires more bytes than indicated by the
+        # header parameters, such as when a JP2 palette has more channels
+        # than the codestream has components. `Decode` has reported the
+        # number of bytes required, so retry with an adequately sized
+        # buffer (it reads the stream from the start again)
+        if as_array:
+            out = np.zeros(required_length, dtype=np.uint8)
+            p_out = <unsigned char *>cnp.PyArray_DATA(out)
+        else:
+            out = bytearray(required_length)
+            p_out = <unsigned char *>out
+
+        return_code = Decode(p_in, p_out, required_length, &required_length, codec)
 
     return return_code, out
 

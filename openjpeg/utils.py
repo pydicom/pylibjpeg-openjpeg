@@ -50,6 +50,7 @@ DECODING_ERRORS = {
     6: "failed to decode image",
     7: "support for more than 32-bits per component is not implemented",
     8: "failed to upscale subsampled components",
+    9: "the output buffer is too small for the decoded image",
 }
 ENCODING_ERRORS = {
     # Validation errors
@@ -219,7 +220,6 @@ def decode(
     precision = cast(int, meta["precision"])
     rows = cast(int, meta["rows"])
     columns = cast(int, meta["columns"])
-    pixels_per_sample = cast(int, meta["samples_per_pixel"])
     pixel_representation = cast(bool, meta["is_signed"])
     bpp = ceil(precision / 8)
 
@@ -227,6 +227,10 @@ def decode(
     dtype = f"<u{bpp}" if not pixel_representation else f"<i{bpp}"
     arr = arr.view(dtype)
 
+    # The number of samples per pixel may be larger than indicated by the
+    #   header, such as when a JP2 palette has more channels than the
+    #   codestream has components
+    pixels_per_sample = arr.size // (rows * columns)
     shape = [rows, columns]
     if pixels_per_sample > 1:
         shape.append(pixels_per_sample)
