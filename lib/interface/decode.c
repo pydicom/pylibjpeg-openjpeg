@@ -449,7 +449,8 @@ static opj_image_t* upsample_image_components(opj_image_t* original)
 }
 
 
-extern int Decode(PyObject* fd, unsigned char *out, int codec_format)
+extern int Decode(PyObject* fd, unsigned char *out, size_t out_length,
+                  size_t *required_length, int codec_format)
 {
     /* Decode JPEG 2000 data.
 
@@ -461,6 +462,11 @@ extern int Decode(PyObject* fd, unsigned char *out, int codec_format)
         Either a Python bytearray object or a numpy ndarray of uint8 to write the
         decoded image data to. Multi-byte decoded data will be written using little
         endian byte ordering.
+    out_length : size_t
+        The number of bytes available in `out`.
+    required_length : size_t *
+        If the decoded image doesn't fit in `out` then the number of bytes
+        required is written here and no image data is written.
     codec_format : int
         The format of the JPEG 2000 data, one of:
         * ``0`` - OPJ_CODEC_J2K : JPEG-2000 codestream
@@ -599,6 +605,32 @@ extern int Decode(PyObject* fd, unsigned char *out, int codec_format)
     int width = (int)image->comps[0].w;
     int height = (int)image->comps[0].h;
     int precision = (int)image->comps[0].prec;
+
+    // The number of components can grow during decoding, such as when a
+    // JP2 palette has more channels than the codestream has components,
+    // so the buffer sized from the header parameters may be too small
+    size_t nr_bytes_per_sample;
+    if (precision <= 8) {
+        nr_bytes_per_sample = 1;
+    } else if (precision <= 16) {
+        nr_bytes_per_sample = 2;
+    } else if (precision <= 32) {
+        nr_bytes_per_sample = 4;
+    } else {
+        // Support for more than 32-bits per component is not implemented
+        return_code = 7;
+        goto failure;
+    }
+
+    const size_t required_bytes = nr_bytes_per_sample * (size_t)NR_COMPONENTS
+                                  * (size_t)width * (size_t)height;
+    if (required_bytes > out_length) {
+        // The output buffer is too small, so tell the caller the number of
+        // bytes required rather than overrun the buffer
+        *required_length = required_bytes;
+        return_code = 9;
+        goto failure;
+    }
 
     // Our output should have planar configuration of 0, i.e. for RGB data
     //  we have R1, B1, G1 | R2, G2, B2 | ..., where 1 is the first pixel,

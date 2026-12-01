@@ -1,6 +1,7 @@
 """Unit tests for openjpeg."""
 
 from io import BytesIO
+from struct import pack, unpack
 
 try:
     from pydicom.encaps import generate_frames
@@ -18,6 +19,7 @@ import pytest
 
 from openjpeg.data import get_indexed_datasets, JPEG_DIRECTORY
 from openjpeg.utils import (
+    encode_array,
     get_openjpeg_version,
     decode,
     decode_pixel_data,
@@ -102,6 +104,48 @@ def test_bad_decode():
 
 class TestDecode:
     """General tests for decode."""
+
+    def test_decode_palette_wider_than_codestream(self):
+        """Test decoding a JP2 with a palette wider than its codestream."""
+        # Encode a 64 x 64 greyscale image, then add a palette (pclr) with
+        #   more channels than the codestream's single component and a
+        #   component mapping (cmap) for each channel. The number of
+        #   components grows from 1 to 255 during decoding, so the output
+        #   buffer sized from the header is far too small
+        src = encode_array(
+            np.full((64, 64), 7, dtype=np.uint8),
+            bits_stored=8,
+            photometric_interpretation=0,
+            codec_format=1,
+        )
+
+        nr_channels = 255
+        boxes = b""
+        offset = 0
+        while offset < len(src):
+            length, kind = unpack(">I4s", src[offset : offset + 8])
+            length = length or len(src) - offset
+            payload = src[offset + 8 : offset + length]
+            if kind == b"jp2h":
+                # One entry, each channel unsigned 8-bit, value 7
+                palette = (
+                    pack(">HB", 1, nr_channels)
+                    + b"\x87" * nr_channels
+                    + b"\x07" * nr_channels
+                )
+                mapping = b"".join(
+                    pack(">HBB", 0, 1, ii) for ii in range(nr_channels)
+                )
+                payload += pack(">I4s", 8 + len(palette), b"pclr") + palette
+                payload += pack(">I4s", 8 + len(mapping), b"cmap") + mapping
+
+            boxes += pack(">I4s", 8 + len(payload), kind) + payload
+            offset += length
+
+        # Would previously overrun the buffer sized from the header
+        arr = decode(BytesIO(boxes), j2k_format=2)
+        assert (64, 64, 255) == arr.shape
+        assert 7 == arr[0, 0, 0]
 
     @pytest.mark.skipif(not HAS_PYDICOM, reason="No pydicom")
     def test_decode_bytes(self):
